@@ -3,12 +3,206 @@
  */
 package rocks.zantsu.planilhasdani;
 
+import javax.swing.*;
+
+import org.apache.poi.hssf.extractor.OldExcelExtractor;
+import org.apache.poi.hssf.usermodel.HSSFWorkbook;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+
+import java.awt.*;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.dnd.*;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Vector;
+
 public class App {
-    public String getGreeting() {
-        return "Hello World!";
+
+    private final DefaultListModel<String> fileListModel = new DefaultListModel<>();
+    private final JList<String> fileListView = new JList<>(fileListModel);
+    private final String saveFilePath = "caminhos_arquivos.txt"; // Arquivo para salvar os caminhos
+
+    public App() {
+        JFrame frame = new JFrame("Arrastar e Soltar Arquivos");
+        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        frame.setSize(450, 550);
+        frame.setLayout(new BorderLayout(10, 10));
+
+        // Painel para arrastar e soltar
+        JPanel dropPanel = new JPanel();
+        dropPanel.setBorder(BorderFactory.createDashedBorder(Color.GRAY, 2, 5, 2, true));
+        dropPanel.setPreferredSize(new Dimension(400, 100));
+        dropPanel.setLayout(new GridBagLayout());
+        JLabel dropLabel = new JLabel("Arraste e solte arquivos aqui", SwingConstants.CENTER);
+        dropLabel.setFont(new Font("Arial", Font.ITALIC, 14));
+        dropPanel.add(dropLabel);
+
+        // Configuração do Drag-and-Drop
+        new DropTarget(dropPanel, new DropTargetAdapter() {
+            public void dragOver(DropTargetDragEvent dtde) {
+                if (dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                    dtde.acceptDrag(DnDConstants.ACTION_COPY);
+                } else {
+                    dtde.rejectDrag();
+                }
+            }
+
+            public void drop(DropTargetDropEvent dtde) {
+                try {
+                    dtde.acceptDrop(DnDConstants.ACTION_COPY);
+                    List<File> droppedFiles = (List<File>) dtde.getTransferable()
+                            .getTransferData(DataFlavor.javaFileListFlavor);
+                    for (File file : droppedFiles) {
+                        if (!fileListModel.contains(file.getAbsolutePath())) {
+                            fileListModel.addElement(file.getAbsolutePath());
+                        }
+                    }
+                    dtde.dropComplete(true);
+                    saveFilePaths();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                    dtde.dropComplete(false);
+                }
+            }
+        });
+
+        // Lista de arquivos
+        JScrollPane scrollPane = new JScrollPane(fileListView);
+
+        // Painel de botões
+        JPanel buttonPanel = new JPanel();
+        buttonPanel.setLayout(new FlowLayout(FlowLayout.CENTER, 10, 0));
+
+        JButton removeButton = new JButton("Remover Selecionado");
+        removeButton.addActionListener(e -> {
+            int selectedIndex = fileListView.getSelectedIndex();
+            if (selectedIndex != -1) {
+                fileListModel.remove(selectedIndex);
+                saveFilePaths();
+            }
+        });
+
+        JButton condenseButton = new JButton("Condensar");
+        condenseButton.addActionListener(e -> {
+            System.out.println("Botão Condensar pressionado!");
+
+            Vector<RowObj> allRows = new Vector<RowObj>();
+
+            for (int i = 0; i < fileListModel.size(); i++) {
+                String filePath = fileListModel.getElementAt(i);
+                System.out.println("Arquivo " + filePath);
+                Workbook workbook = null;
+                try {
+                    if (filePath.toLowerCase().endsWith(".xls")) {
+                        // Script PowerShell embutido (pode estar em .ps1 também)
+                        String psScript = String.format(
+                                "$excel = New-Object -ComObject Excel.Application;" +
+                                        "$excel.Visible = $false;" +
+                                        "$wb = $excel.Workbooks.Open('%s');" +
+                                        "$wb.SaveAs('%s', 51);" + // 51 = XLSX
+                                        "$wb.Close();" +
+                                        "$excel.Quit();",
+                                filePath, filePath.replaceAll(".xls", ".xlsx"));
+                        Process process = new ProcessBuilder(new String[] {
+                                "powershell.exe", "-NoProfile", "-Command", psScript
+                        }).start();
+                        BufferedReader reader = new BufferedReader(
+                                new InputStreamReader(process.getErrorStream()));
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            System.err.println(line);
+                        }
+                        int exitCode = process.waitFor();
+                        filePath = filePath.replaceAll(".xls", ".xlsx");
+                    }
+                    workbook = new XSSFWorkbook(filePath);
+
+                    Sheet sheet = workbook.getSheetAt(0);
+                    for (int j = 2; j < sheet.getLastRowNum(); j++) {
+                        Row row = sheet.getRow(j);
+                        Cell dateCell = row.getCell(9);
+
+                        if (DateUtil.isCellDateFormatted(dateCell)) {
+                            java.util.Date dataDoExcel = dateCell.getDateCellValue();
+                            LocalDateTime localDateTime = dataDoExcel.toInstant()
+                                    .atZone(ZoneId.systemDefault())
+                                    .toLocalDateTime();
+                            System.out.println("Data e Hora lida do Excel: " + localDateTime);
+                            long timestampEmMillis = dataDoExcel.getTime();
+                            int timestampEmSegundos = (int) (timestampEmMillis / 1000);
+
+                        } else {
+                            System.out.println("A célula não contém um formato de data.");
+                        }
+                    }
+                } catch (Exception err) {
+                    err.printStackTrace();
+                } finally {
+                    try {
+                        if (workbook != null)
+                            workbook.close();
+                    } catch (IOException err) {
+                    }
+                }
+            }
+
+        });
+
+        buttonPanel.add(removeButton);
+        buttonPanel.add(condenseButton);
+
+        // Adiciona os componentes ao frame
+        frame.add(dropPanel, BorderLayout.NORTH);
+        frame.add(scrollPane, BorderLayout.CENTER);
+        frame.add(buttonPanel, BorderLayout.SOUTH);
+
+        // Carrega caminhos salvos ao iniciar
+        loadSavedPaths();
+
+        frame.setVisible(true);
+    }
+
+    private void saveFilePaths() {
+        try (PrintWriter writer = new PrintWriter(new FileWriter(saveFilePath))) {
+            for (int i = 0; i < fileListModel.size(); i++) {
+                writer.println(fileListModel.getElementAt(i));
+            }
+            System.out.println("Caminhos salvos em: " + saveFilePath);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void loadSavedPaths() {
+        try {
+            File savedFile = new File(saveFilePath);
+            if (savedFile.exists()) {
+                java.util.Scanner scanner = new java.util.Scanner(savedFile);
+                while (scanner.hasNextLine()) {
+                    fileListModel.addElement(scanner.nextLine());
+                }
+                scanner.close();
+                System.out.println("Caminhos carregados de: " + saveFilePath);
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
     }
 
     public static void main(String[] args) {
-        System.out.println(new App().getGreeting());
+        SwingUtilities.invokeLater(App::new);
     }
 }
